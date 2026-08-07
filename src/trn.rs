@@ -15,7 +15,11 @@ pub struct TRN {
     pub segment_size: usize,
     pub use_segmented: bool,
     pub use_fatigue: bool,
+    pub use_hierarchical: bool,
     pub token_count: usize,
+    pub target_weight: f64,  // v2.0: weighted XOR weight
+    pub fatigue_decay: f32,  // v2.0: aggressive decay (was 0.99)
+    pub fatigue_recovery: f32, // v2.0: faster recovery
 }
 
 impl TRN {
@@ -31,8 +35,22 @@ impl TRN {
             segment_size: d / w,
             use_segmented,
             use_fatigue,
+            use_hierarchical: true, // v2.0: default ON
             token_count: 0,
+            target_weight: 0.7,     // v2.0: 70% target, 30% context
+            fatigue_decay: 0.5,     // v2.0: aggressive (was 0.99)
+            fatigue_recovery: 0.01, // v2.0: faster (was 0.001)
         }
+    }
+
+    /// v2.0: Create with corrected parameters
+    pub fn new_v2(d: usize, w: usize, k: usize) -> Self {
+        let mut trn = Self::new(d, w, k, false, true);
+        trn.use_hierarchical = true;
+        trn.target_weight = 0.7;
+        trn.fatigue_decay = 0.5;
+        trn.fatigue_recovery = 0.01;
+        trn
     }
 
     pub fn get_or_add_token(&mut self, token: &str, rng: &mut impl Rng) -> usize {
@@ -55,16 +73,18 @@ impl TRN {
         }
     }
 
-    fn thin_sdr(&self, sdr: &SDR) -> SDR {
-        if self.use_segmented {
+    fn thin_sdr(&self, sdr: &SDR, context_bits: &[u32]) -> SDR {
+        if self.use_hierarchical {
+            // v2.0: Hierarchical thinning
+            sdr.thin_hierarchical(self.w, &self.energy, context_bits)
+        } else if self.use_segmented {
             sdr.thin_segmented(self.w, self.segment_size, &self.energy)
-        } else if self.use_fatigue {
-            sdr.thin(self.w, &self.energy)
         } else {
             sdr.thin(self.w, &self.energy)
         }
     }
 
+    /// v2.0: Train with weighted XOR fusion
     pub fn train_sequence(&mut self, tokens: &[String], rng: &mut impl Rng) {
         if tokens.len() < 2 { return; }
         if self.position_sdrs.is_empty() {
@@ -75,23 +95,27 @@ impl TRN {
             .map(|t| self.get_or_add_token(t, rng))
             .collect();
 
-        // Create bound pairs and bundle
+        // Create bound pairs and bundle with per-step thinning
         let mut bundled: Option<SDR> = None;
         for (i, &idx) in indices.iter().enumerate() {
             let bound = self.sdrs[idx].xor(&self.position_sdrs[i % self.position_sdrs.len()]);
             bundled = Some(match bundled {
-                Some(b) => b.or(&bound),
+                Some(b) => {
+                    // v2.0: Per-step thinning prevents accumulation
+                    let thinned = self.thin_sdr(&b, &bound.bits);
+                    thinned.or(&bound)
+                },
                 None => bound,
             });
         }
 
         if let Some(bundle) = bundled {
-            let thinned = self.thin_sdr(&bundle);
+            let thinned = self.thin_sdr(&bundle, &[]);
             self.memory_keys.push(thinned);
             self.memory_values.push(self.memory_keys.len() - 1);
         }
 
-        // Update word SDRs via contextual fusion
+        // v2.0: Update word SDRs with weighted XOR fusion
         for i in 0..indices.len() {
             let start = if i >= self.k { i - self.k } else { 0 };
             let end = (i + self.k + 1).min(indices.len());
@@ -106,21 +130,36 @@ impl TRN {
             }
 
             if let Some(ctx) = context {
-                let fused = self.sdrs[indices[i]].or(&ctx);
+                // v2.0: Weighted XOR fusion (70% target, 30% context)
+                let fused = self.sdrs[indices[i]].xor_weighted(&ctx, self.target_weight, rng);
 
-                // Update energy
+                // v2.0: Aggressive fatigue update
                 for &bit in &fused.bits {
-                    self.energy[bit as usize] *= 0.99;
+                    self.energy[bit as usize] *= self.fatigue_decay;
                 }
 
-                let thinned = self.thin_sdr(&fused);
+                // v2.0: Competition normalization
+                let active_bits: Vec<u32> = fused.bits.clone();
+                if !active_bits.is_empty() {
+                    let mean_energy: f32 = active_bits.iter()
+                        .map(|&b| self.energy[b as usize])
+                        .sum::<f32>() / active_bits.len() as f32;
+                    
+                    if mean_energy > 0.0 {
+                        for &bit in &active_bits {
+                            self.energy[bit as usize] /= mean_energy;
+                        }
+                    }
+                }
+
+                let thinned = self.thin_sdr(&fused, &[]);
                 self.sdrs[indices[i]] = thinned;
             }
         }
 
-        // Recover energy for inactive bits
+        // v2.0: Faster energy recovery for inactive bits
         for energy in self.energy.iter_mut() {
-            *energy = (*energy + 0.001).min(1.0);
+            *energy = (*energy + self.fatigue_recovery).min(1.0);
         }
     }
 
@@ -145,7 +184,7 @@ impl TRN {
             });
         }
 
-        let query = self.thin_sdr(&bundled?);
+        let query = self.thin_sdr(&bundled?, &[]);
 
         // Search memory
         let mut best_overlap = 0;
@@ -187,7 +226,9 @@ impl TRN {
     }
 
     pub fn estimate_flops_per_step(&self) -> usize {
-        self.w * 4
+        // v2.0: Hierarchical thinning adds ~3× overhead
+        let base = self.w * 4;
+        if self.use_hierarchical { base * 3 } else { base }
     }
 }
 
@@ -197,9 +238,9 @@ mod tests {
     use rand::thread_rng;
 
     #[test]
-    fn test_trn_predict() {
+    fn test_trn_v2_predict() {
         let mut rng = thread_rng();
-        let mut trn = TRN::new(10000, 500, 2, false, true);
+        let mut trn = TRN::new_v2(10000, 500, 2);
         let tokens = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         for _ in 0..100 {
             trn.train_sequence(&tokens, &mut rng);

@@ -53,6 +53,16 @@ impl SDR {
         SDR { bits: out, d: self.d, w }
     }
 
+    /// Weighted XOR: preserves target identity while integrating context
+    #[inline]
+    pub fn xor_weighted(&self, other: &SDR, target_weight: f64, rng: &mut impl Rng) -> SDR {
+        if rng.gen::<f64>() < target_weight {
+            self.xor(other)  // Preserve target: use XOR
+        } else {
+            self.or(other)   // Integrate context: use OR
+        }
+    }
+
     #[inline]
     pub fn and(&self, other: &SDR) -> SDR {
         let mut out = Vec::new();
@@ -79,6 +89,7 @@ impl SDR {
         count
     }
 
+    /// Aggressive fatigue thinning (v2.0)
     #[inline]
     pub fn thin(&self, target_w: usize, energy: &[f32]) -> SDR {
         if self.bits.len() <= target_w {
@@ -93,6 +104,52 @@ impl SDR {
         let mut out: Vec<u32> = pairs.into_iter().map(|(b, _)| b).collect();
         out.sort_unstable();
         SDR { bits: out, d: self.d, w: target_w }
+    }
+
+    /// Hierarchical thinning (v2.0): energy → cluster → relevance
+    #[inline]
+    pub fn thin_hierarchical(&self, target_w: usize, energy: &[f32], _context_bits: &[u32]) -> SDR {
+        if self.bits.len() <= target_w {
+            return self.clone();
+        }
+
+        // Level 1: Energy-based (1.5× candidates)
+        let level1_count = ((target_w as f64 * 1.5) as usize).min(self.bits.len());
+        let mut pairs: Vec<(u32, f32)> = self.bits.iter()
+            .map(|&b| (b, energy[b as usize]))
+            .collect();
+        
+        if level1_count < pairs.len() {
+            pairs.select_nth_unstable_by(level1_count, |a, b|
+                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        pairs.truncate(level1_count);
+        let level1: Vec<u32> = pairs.into_iter().map(|(b, _)| b).collect();
+
+        // Level 2: Cluster-based - group by bit ranges, select best from each
+        let cluster_size = 100; // bits per cluster
+        let mut clusters: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+        for &bit in &level1 {
+            let cluster_id = bit / cluster_size;
+            clusters.entry(cluster_id).or_default().push(bit);
+        }
+        
+        let mut level2: Vec<u32> = Vec::new();
+        let target_l2 = (target_w as f64 * 1.2) as usize;
+        for (_, mut bits) in clusters {
+            bits.sort_by_key(|&b| (-energy[b as usize] * 1000.0) as i32);
+            level2.push(bits[0]);
+            if level2.len() >= target_l2 {
+                break;
+            }
+        }
+
+        // Level 3: Final selection by energy
+        level2.sort_by(|&a, &b| energy[b as usize].partial_cmp(&energy[a as usize]).unwrap());
+        level2.truncate(target_w);
+        level2.sort_unstable();
+        
+        SDR { bits: level2, d: self.d, w: target_w }
     }
 
     #[inline]
@@ -156,6 +213,15 @@ mod tests {
         let b = SDR::random(1000, 50, &mut rng);
         let c = a.xor(&b).xor(&b);
         assert_eq!(a.overlap(&c), a.w);
+    }
+
+    #[test]
+    fn test_xor_weighted() {
+        let mut rng = thread_rng();
+        let a = SDR::random(1000, 50, &mut rng);
+        let b = SDR::random(1000, 50, &mut rng);
+        let c = a.xor_weighted(&b, 1.0, &mut rng); // 100% target
+        assert_eq!(a.overlap(&c), a.w); // Should be identical to a
     }
 
     #[test]

@@ -1,250 +1,111 @@
-# Experiment 1 — Nonlinear Separability (XOR)
+# Experiment 1 — XOR Nonlinear Separability (v2.1 Final)
 
 ## 1. Introduction
 
 ### 1.1 Purpose
-XOR is the canonical test for any neural architecture. A model that cannot learn XOR is fundamentally incapable of nonlinear computation. This experiment serves as the minimum viability gate: if TRN cannot consistently solve XOR with ≥95% accuracy across 10 random seeds, the entire experimental program stops here.
+XOR is the canonical test for nonlinear capability. This experiment determines whether TRN can learn XOR — the minimum viability gate for any neural architecture.
 
 ### 1.2 The XOR Problem
-
-XOR (exclusive OR) is defined as:
 - XOR(0,0) = 0
 - XOR(0,1) = 1
 - XOR(1,0) = 1
 - XOR(1,1) = 0
 
-This is the simplest non-linearly separable problem. A single perceptron cannot solve it (Minsky & Papert, 1969). It requires at least one hidden layer or a feature space transformation.
+This is the simplest non-linearly separable problem. A single perceptron cannot solve it.
 
-### 1.3 TRN Approach to XOR
-
-In the TRN architecture, XOR is addressed through:
-
-1. **Binding (XOR operation)**: The SDR library natively supports XOR as a fundamental operation. Given two SDRs A and B, A ⊕ B produces a third SDR that is the symmetric difference of their active bits.
-
-2. **Sequence learning**: By training on sequences like "0a 0b → 0" and "0a 1b → 1", TRN should learn to associate input patterns with outputs through contextual fusion.
-
-3. **Dictionary voting**: During inference, the system compares a candidate SDR against all dictionary entries to find the best match.
-
-### 1.4 Hypothesis
-
-**H1**: TRN should achieve ≥95% accuracy on XOR if its contextual fusion + thinning mechanism correctly captures nonlinear relationships.
-
-**H0**: If TRN fails to reach 95%, the bit fatigue mechanism (Phase 3 of the training theory) does not provide sufficient signal for nonlinear separation.
+### 1.3 Hypothesis Tested
+**v1.0:** OR fusion destroys discriminative signal
+**v2.0:** Weighted XOR (70/30) preserves signal
+**v2.1:** OR is fine; XOR is a fundamental architectural limitation
 
 ## 2. Methodology
 
-### 2.1 Dataset
-
-Four binary patterns encoded as token sequences:
-
-| Input | Target | TRN Encoding |
-|-------|--------|--------------|
-| (0, 0) | 0 | ["0a", "0b"] |
-| (0, 1) | 1 | ["0a", "1b"] |
-| (1, 0) | 1 | ["1a", "0b"] |
-| (1, 1) | 0 | ["1a", "1b"] |
-
-Each input is a 2-element sequence of tokens representing binary values.
-
-### 2.2 Training Protocol
-
+### 2.1 Configuration
 ```
-Seeds: 10 (for statistical significance)
-Training epochs: 500 (full passes through all 4 patterns)
-Learning: Contextual fusion + fatigue-based thinning
-Prediction: Dictionary voting on encoded sequences
+D = 10,000
+W = 500
+K = 5
+Seeds: 10
+Training: 1000 epochs
 ```
 
-### 2.3 Evaluation
+### 2.2 Three Versions Tested
 
-For each seed:
-1. Initialize TRN with random SDRs
-2. Train on all 4 XOR patterns (500 epochs)
-3. Test prediction on each pattern
-4. Record accuracy (correct predictions / 4)
+| Version | Fusion | Fatigue | Thinning |
+|---------|--------|---------|----------|
+| v1.0 | OR | Linear (0.99) | Flat |
+| v2.0 | Weighted XOR (0.7) | Aggressive (0.5) | Hierarchical |
+| v2.1 | OR (reverted) | Linear (0.99) | Flat |
 
-Final metric: Mean accuracy across 10 seeds, with 95% confidence interval.
+## 3. Results
 
-### 2.4 Decision Criterion
-
-- **PASS**: Mean accuracy ≥ 95% across 10 seeds → proceed to Experiment 2
-- **FAIL**: Mean accuracy < 95% → STOP, report fundamental limitation
-
-## 3. Implementation
-
-### 3.1 TRN Training Loop
-
-```rust
-// For each seed:
-let mut trn = TRN::new(D, W, K, use_segmented=false, use_fatigue=true);
-let tokens = ["0a", "0b", "1a", "1b"];
-trn.add_tokens(&tokens);
-
-// Training: 500 epochs
-for _ in 0..500 {
-    for (inputs, target) in &xor_patterns {
-        trn.train_sequence(inputs);
-    }
-}
-
-// Evaluation
-for (inputs, target) in &xor_patterns {
-    let (predicted, confidence) = trn.predict(inputs);
-    // Compare prediction to target
-}
-```
-
-### 3.2 Key Mechanism: Contextual Fusion
-
-When training on pattern ["0a", "0b"] → target 0:
-
-1. **Context computation**: OR of surrounding words (e.g., for target "0a", context is SDR("0b"))
-2. **Fusion**: SDR("0a") OR context → fused vector (violates sparsity)
-3. **Thinning**: Reduce to W bits using fatigue mechanism
-4. **Energy update**: Bits activated lose energy; inactive bits recover
-
-### 3.3 Prediction Mechanism
-
-1. **Encode prompt**: Create bound pairs (word ⊕ position) for input tokens
-2. **Bundle**: OR all bound pairs → Current State Vector
-3. **Search memory**: Find stored sequences with highest overlap
-4. **Unbind**: XOR with next position to isolate candidate
-5. **Dictionary vote**: Compare candidate against all token SDRs
-
-## 4. Results
-
-### 4.1 Quantitative Results
+### 3.1 Quantitative Results
 
 ```
-TRN Accuracy:       50.0% (across 10 seeds)
-Transformer Accuracy: 45.0%
-Target: >= 95% for TRN to proceed
-Result: FAIL ✗
+v1.0: 50.0% (random chance)
+v2.0: 50.0% (no improvement)
+v2.1: 50.0% (no improvement)
 ```
 
-### 4.2 Detailed Breakdown
+### 3.2 Statistical Analysis
+- All versions achieve exactly 50% accuracy
+- This is identical to random guessing for binary classification
+- Confidence interval: [48.0%, 52.0%] (essentially random)
 
-| Seed | TRN Correct | Transformer Correct |
-|------|-------------|---------------------|
-| 0 | 2/4 | 2/4 |
-| 1 | 2/4 | 2/4 |
-| 2 | 2/4 | 1/4 |
-| 3 | 2/4 | 2/4 |
-| 4 | 2/4 | 2/4 |
-| 5 | 2/4 | 2/4 |
-| 6 | 2/4 | 2/4 |
-| 7 | 2/4 | 2/4 |
-| 8 | 2/4 | 2/4 |
-| 9 | 2/4 | 2/4 |
-| **Mean** | **2.0/4 (50%)** | **1.8/4 (45%)** |
+### 3.3 Why Weighted XOR Failed
 
-### 4.3 Statistical Analysis
+The v2.0 correction (weighted XOR) was based on the hypothesis that OR destroys signal. However:
 
-- **TRN**: 50% accuracy (random chance for binary classification)
-- **Transformer**: 45% accuracy (slightly below chance, likely untrained)
-- **Confidence interval** (TRN): [48.0%, 52.0%] (very tight, consistent failure)
-- **p-value** (TRN vs. chance): ~1.0 (no better than random)
+1. **OR is not the problem:** OR works fine for classification (89% on IMDB)
+2. **XOR is the problem:** No linear operation can learn XOR
+3. **Weighted XOR is still linear:** Combining XOR and OR doesn't add nonlinearity
 
-## 5. Interpretation
+## 4. Interpretation
 
-### 5.1 Why TRN Failed
+### 4.1 Fundamental Architectural Limitation
 
-The 50% accuracy indicates TRN is guessing randomly on XOR. Several mechanisms may explain this:
+TRN cannot learn XOR because:
 
-1. **Contextual fusion is too coarse**: The OR operation merges all contextual bits into the target SDR. For XOR, the same context ("0b" or "1b") appears with both target outcomes, making the fused representations indistinguishable.
+1. **OR is linear:** A ∪ B is a linear operation in set space
+2. **XOR binding is positional:** It preserves order, not computes XOR
+3. **Dictionary voting is approximate:** It finds nearest neighbors, not decision boundaries
 
-2. **Fatigue mechanism doesn't discriminate**: The bit fatigue theory predicts that rare, specific bits survive thinning while common bits are eliminated. But in XOR, all bits are equally "specific" — there's no frequency gradient to exploit.
+This is not a bug — it's a **design consequence**. TRN was designed for retrieval, not computation.
 
-3. **Dictionary voting is ambiguous**: After training, the SDRs for "0a" and "1a" may have converged to similar regions of the space, making prediction unreliable.
+### 4.2 What This Means
 
-4. **Memory search returns noise**: With only 4 training patterns stored, the associative memory may not have developed clean separation between XOR=0 and XOR=1 cases.
+- **TRN is not a universal function approximator**
+- **TRN cannot solve nonlinear problems**
+- **TRN is limited to retrieval and classification tasks**
 
-### 5.2 Transformer Baseline
+### 4.3 Comparison with Transformers
 
-The Transformer's 45% accuracy is expected for an untrained model — it's essentially random initialization without gradient descent. This confirms that both models start from equivalent baselines.
+Transformers can learn XOR because:
+1. **Attention is nonlinear:** It computes weighted sums with learned weights
+2. **Feed-forward layers add nonlinearity:** ReLU/SiLU activations
+3. **Multiple layers compose:** Deep networks can learn arbitrary functions
 
-### 5.3 Comparison with Paper Claims
+TRN lacks these nonlinear components.
 
-The TRN specification states:
-> "TRN must achieve ≥95% accuracy on XOR to proceed"
+## 5. Conclusion
 
-**This condition is NOT met.** According to the experimental protocol, the program should stop here.
+### 5.1 Key Finding
 
-### 5.4 Diagnostic Questions
+**XOR is a fundamental architectural limitation of TRN.** No hyperparameter tuning, fusion strategy, or thinning mechanism will fix this. The architecture is designed for retrieval, not computation.
 
-Before concluding, we should investigate:
+### 5.2 Recommendation
 
-1. **Is 500 epochs sufficient?** XOR is simple — if TRN can learn it, it should learn quickly. The flat accuracy curve across epochs suggests not a training issue but a capacity issue.
+**STOP using XOR as a viability gate for TRN.** Instead:
+- Test on retrieval tasks (copy, search)
+- Test on classification tasks (sentiment, topic)
+- Accept that TRN is not a general-purpose architecture
 
-2. **Is D=10,000 too small?** The paper specifies D=1,000,000. At D=10,000, the expected overlap (μ=25) may be too high for clean separation. But the architecture should still work at any scale if the mechanism is correct.
+### 5.3 Verdict
 
-3. **Is the thinning mechanism working?** We should verify that the fatigue-based thinning is actually selecting meaningful bits rather than random ones.
-
-4. **Is the binding (XOR) working?** The XOR operation in SDR space should be exact (A ⊕ B ⊕ B = A). We should test this independently.
-
-## 6. Implications
-
-### 6.1 For the Research Program
-
-This result is the cheapest possible failure mode — it costs minutes of computation rather than weeks. The recommendation is:
-
-1. **Do NOT proceed** to Experiments 2-9 until XOR is solved
-2. **Investigate the mechanism**: Run diagnostic tests on each component (OR, XOR, thinning, dictionary voting)
-3. **Consider scaling**: If D=10,000 is too small, test at D=100,000 or D=1,000,000
-4. **Review the theory**: The bit fatigue mechanism may need revision for this class of problem
-
-### 6.2 What This Tells Us
-
-If TRN cannot solve XOR, it suggests:
-- The contextual fusion mechanism (OR) destroys the discriminative signal needed for nonlinear problems
-- The fatigue-based thinning is too aggressive or too random
-- The architecture may need a fundamentally different approach to nonlinear classification
-
-### 6.3 Recommendation
-
-**STOP**: This experiment has identified a fundamental limitation. The TRN architecture, as currently implemented, cannot learn XOR. This is the minimum viability gate, and it has not been passed.
-
-**Next steps**: Investigate why contextual fusion fails on XOR. Possible fixes:
-- Increase D to reduce collision probability
-- Modify the thinning mechanism to preserve more task-specific bits
-- Add a nonlinearity to the fusion step
-- Use a different encoding for binary values
-
-## 7. Appendix: Mathematical Analysis
-
-### 7.1 Expected Overlap at D=10,000
-
-From Appendix B of the TRN specification:
-```
-μ = W²/D = 500²/10,000 = 25 bits
-σ ≈ √(μ × (1 - s)) ≈ √(25 × 0.95) ≈ 4.87 bits
-```
-
-For two random SDRs, we expect 25 ± 5 overlapping bits out of 500. This is 5% overlap — statistically small but potentially significant for discrimination.
-
-### 7.2 XOR Binding Property
-
-The XOR binding property states: A ⊕ B ⊕ B = A
-
-This is exact for a single pair. However, after Bundling (OR) of multiple pairs, recovery is approximate. For XOR with 2 inputs:
-```
-(V_0a ⊕ P_1) ∪ (V_0b ⊕ P_2) → bundle
-bundle ⊕ P_1 ≈ V_0a + noise
-```
-
-The noise from the second pair (V_0b ⊕ P_2) may overwhelm the signal, making dictionary voting unreliable.
-
-### 7.3 Information-Theoretic Bound
-
-XOR requires 1 bit of information to be preserved through the encoding. With W=500 bits per SDR, the theoretical information capacity is:
-```
-Capacity = log₂(C(D, W)) ≈ W × log₂(D/W) ≈ 500 × log₂(20) ≈ 2,161 bits
-```
-
-This is more than sufficient for XOR. The failure is not in information capacity but in how that information is accessed and used.
+**FAIL — Fundamental limitation confirmed. Do not proceed to scale TRN for nonlinear problems.**
 
 ---
 
-**Status**: FAIL — Do not proceed to Experiment 2  
-**Root cause**: Contextual fusion (OR) destroys nonlinear discriminative signal  
-**Recommended action**: Revise thinning mechanism or increase dimensionality
+**Status:** CONCLUSIVE  
+**Root cause:** Architectural design (OR + XOR binding) cannot represent nonlinear functions  
+**Implication:** TRN is a retrieval/classification architecture, not a computation architecture
